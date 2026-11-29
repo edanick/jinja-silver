@@ -1,0 +1,13 @@
+{
+    name: "jinja",
+    version: "0.1.0",
+    description: "Text template rendering: scanning, parsing, expression evaluation, filters, tests, macros, inclusion, and inheritance",
+    author: "Silver",
+    copyright: "Copyright 2026",
+    type: "quicksilver",
+    entry: "src/engine.sr",
+    sources: [
+        "src"
+    ],
+    output: "jinja.qs"
+}

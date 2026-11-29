@@ -1,0 +1,424 @@
+mod export filters;
+
+import * from values;
+import * from math;
+
+// Built-in filters. There is no function type in Silver, so a filter is
+// selected by name and applied by this one dispatcher. Every client of the
+// template bundle shares these implementations.
+
+public Value applyFilter(string name, Value value, Value[] arguments) {
+    switch (name) {
+        case "abs" { return filterAbs(value); }
+        case "attr" { return valueMember(value, argumentText(arguments, 0, "")); }
+        case "capitalize" { return filterCapitalize(value); }
+        case "count" { return integerValue(valueLength(value)); }
+        case "d" { return filterDefault(value, arguments); }
+        case "default" { return filterDefault(value, arguments); }
+        case "e" { return filterEscape(value); }
+        case "escape" { return filterEscape(value); }
+        case "first" { return filterFirst(value); }
+        case "float" { return filterFloat(value); }
+        case "forceescape" { return filterEscape(value); }
+        case "int" { return filterInt(value); }
+        case "items" { return filterItems(value); }
+        case "join" { return filterJoin(value, arguments); }
+        case "last" { return filterLast(value); }
+        case "length" { return integerValue(valueLength(value)); }
+        case "list" { return filterList(value); }
+        case "lower" { return stringValue(valueText(value).toLower()); }
+        case "max" { return filterExtent(value, true); }
+        case "min" { return filterExtent(value, false); }
+        case "replace" { return filterReplace(value, arguments); }
+        case "reverse" { return filterReverse(value); }
+        case "round" { return filterRound(value, arguments); }
+        case "safe" { return safeStringValue(valueText(value)); }
+        case "sort" { return filterSort(value); }
+        case "string" { return stringValue(valueText(value)); }
+        case "sum" { return filterSum(value, arguments); }
+        case "title" { return filterTitle(value); }
+        case "tojson" { return filterToJson(value); }
+        case "trim" { return stringValue(valueText(value).trim()); }
+        case "unique" { return filterUnique(value); }
+        case "upper" { return stringValue(valueText(value).toUpper()); }
+        case "wordcount" { return integerValue(wordCount(valueText(value))); }
+        default { return value; }
+    }
+}
+
+public bool hasFilter(string name) {
+    string[] known = ["abs", "attr", "capitalize", "count", "d", "default", "e", "escape", "first", "float", "forceescape", "int", "items", "join", "last", "length", "list", "lower", "max", "min", "replace", "reverse", "round", "safe", "sort", "string", "sum", "title", "tojson", "trim", "unique", "upper", "wordcount"];
+    return known.contains(name);
+}
+
+private Value argumentAt(Value[] arguments, int index) {
+    if (index < 0 || index >= arguments.length) {
+        return undefinedValue();
+    }
+    return arguments[index];
+}
+
+private string argumentText(Value[] arguments, int index, string fallback) {
+    Value value = argumentAt(arguments, index);
+    if (isUndefined(value)) {
+        return fallback;
+    }
+    return valueText(value);
+}
+
+private int argumentInteger(Value[] arguments, int index, int fallback) {
+    Value value = argumentAt(arguments, index);
+    if (isUndefined(value)) {
+        return fallback;
+    }
+    return value.integer;
+}
+
+private Value filterAbs(Value value) {
+    if (value.kind == valueInteger()) {
+        return integerValue(math.abs(value.integer));
+    }
+    return floatValue(math.abs(value.number));
+}
+
+private Value filterDefault(Value value, Value[] arguments) {
+    Value replacement = argumentAt(arguments, 0);
+    bool flag = isTrue(argumentAt(arguments, 1));
+    if (isUndefined(value) || (flag && !isTrue(value))) {
+        return replacement;
+    }
+    return value;
+}
+
+private Value filterEscape(Value value) {
+    return safeStringValue(escapeHtml(valueText(value)));
+}
+
+public string escapeHtml(string text) {
+    string result = text.replace("&", "&amp;");
+    result = result.replace("<", "&lt;");
+    result = result.replace(">", "&gt;");
+    result = result.replace("\"", "&quot;");
+    result = result.replace("'", "&#39;");
+    return result;
+}
+
+private Value filterCapitalize(Value value) {
+    string text = valueText(value).toLower();
+    if (text.length == 0) {
+        return stringValue(text);
+    }
+    return stringValue(text[0].toString().toUpper() + text[1..text.length]);
+}
+
+private Value filterTitle(Value value) {
+    string text = valueText(value).toLower();
+    string result = "";
+    bool start = true;
+    for (int index = 0; index < text.length; index++) {
+        char current = text[index];
+        if (start && current >= 'a' && current <= 'z') {
+            result += current.toString().toUpper();
+        } else {
+            result += current.toString();
+        }
+        start = current == ' ' || current == '\t' || current == '\n' || current == '-' || current == '_';
+    }
+    return stringValue(result);
+}
+
+private Value filterFirst(Value value) {
+    if (value.kind == valueSequence()) {
+        if (value.items.length == 0) {
+            return undefinedValue();
+        }
+        return value.items[0];
+    }
+    if (value.kind == valueString() && value.text.length != 0) {
+        return stringValue(value.text[0].toString());
+    }
+    return undefinedValue();
+}
+
+private Value filterLast(Value value) {
+    if (value.kind == valueSequence()) {
+        if (value.items.length == 0) {
+            return undefinedValue();
+        }
+        return value.items[value.items.length - 1];
+    }
+    if (value.kind == valueString() && value.text.length != 0) {
+        return stringValue(value.text[value.text.length - 1].toString());
+    }
+    return undefinedValue();
+}
+
+private Value filterInt(Value value) {
+    if (value.kind == valueString()) {
+        return integerValue(int(value.text));
+    }
+    if (value.kind == valueBoolean()) {
+        return integerValue(int(value.boolean));
+    }
+    return integerValue(value.integer);
+}
+
+private Value filterFloat(Value value) {
+    if (value.kind == valueString()) {
+        return floatValue(float64(value.text));
+    }
+    return floatValue(value.number);
+}
+
+private Value filterJoin(Value value, Value[] arguments) {
+    string separator = argumentText(arguments, 0, "");
+    string result = "";
+    bool first = true;
+    Value[] items = [];
+    if (value.kind == valueSequence()) {
+        items = value.items;
+    } else if (value.kind == valueString()) {
+        for (int index = 0; index < value.text.length; index++) {
+            items.add(stringValue(value.text[index].toString()));
+        }
+    }
+    string attribute = argumentText(arguments, 1, "");
+    for (int index = 0; index < items.length; index++) {
+        Value item = items[index];
+        if (attribute.length != 0) {
+            item = valueMember(item, attribute);
+        }
+        if (!first) {
+            result += separator;
+        }
+        result += valueText(item);
+        first = false;
+    }
+    return stringValue(result);
+}
+
+private Value filterList(Value value) {
+    if (value.kind == valueSequence()) {
+        return value;
+    }
+    Value[] items = [];
+    if (value.kind == valueString()) {
+        for (int index = 0; index < value.text.length; index++) {
+            items.add(stringValue(value.text[index].toString()));
+        }
+    } else if (value.kind == valueMapping()) {
+        string[] keys = value.members.keys();
+        for (int index = 0; index < keys.length; index++) {
+            items.add(stringValue(keys[index]));
+        }
+    }
+    return sequenceValue(items);
+}
+
+private Value filterItems(Value value) {
+    Value[] items = [];
+    if (value.kind == valueMapping()) {
+        string[] keys = value.members.keys();
+        for (int index = 0; index < keys.length; index++) {
+            Value[] pair = [stringValue(keys[index]), value.members[keys[index]]];
+            items.add(sequenceValue(pair));
+        }
+    }
+    return sequenceValue(items);
+}
+
+private Value filterReplace(Value value, Value[] arguments) {
+    string text = valueText(value);
+    string oldText = argumentText(arguments, 0, "");
+    string newText = argumentText(arguments, 1, "");
+    int limit = argumentInteger(arguments, 2, -1);
+    if (oldText.length == 0) {
+        return stringValue(text);
+    }
+    if (limit < 0) {
+        return stringValue(text.replace(oldText, newText));
+    }
+    string result = "";
+    int position = 0;
+    int replaced = 0;
+    while (position < text.length && replaced < limit) {
+        int found = text.find(oldText, position);
+        if (found < 0) {
+            break;
+        }
+        result += text[position..found] + newText;
+        position = found + oldText.length;
+        replaced += 1;
+    }
+    return stringValue(result + text[position..text.length]);
+}
+
+private Value filterReverse(Value value) {
+    if (value.kind == valueString()) {
+        string reversed = "";
+        for (int index = value.text.length - 1; index >= 0; index--) {
+            reversed += value.text[index].toString();
+        }
+        return stringValue(reversed);
+    }
+    if (value.kind == valueSequence()) {
+        Value[] reversed = [];
+        for (int index = value.items.length - 1; index >= 0; index--) {
+            reversed.add(value.items[index]);
+        }
+        return sequenceValue(reversed);
+    }
+    return value;
+}
+
+private Value filterRound(Value value, Value[] arguments) {
+    int precision = argumentInteger(arguments, 0, 0);
+    float64 factor = math.pow(10.0, float64(precision));
+    return floatValue(math.round(value.number * factor) / factor);
+}
+
+private Value filterExtent(Value value, bool maximum) {
+    Value[] items = [];
+    if (value.kind == valueSequence()) {
+        items = value.items;
+    } else if (value.kind == valueMapping()) {
+        string[] keys = value.members.keys();
+        for (int index = 0; index < keys.length; index++) {
+            items.add(value.members[keys[index]]);
+        }
+    }
+    if (items.length == 0) {
+        return undefinedValue();
+    }
+    Value best = items[0];
+    for (int index = 1; index < items.length; index++) {
+        bool better = maximum ? valueNumber(items[index]) > valueNumber(best) : valueNumber(items[index]) < valueNumber(best);
+        if (better) {
+            best = items[index];
+        }
+    }
+    return best;
+}
+
+private Value filterSum(Value value, Value[] arguments) {
+    Value[] items = [];
+    if (value.kind == valueSequence()) {
+        items = value.items;
+    }
+    float64 total = valueNumber(argumentAt(arguments, 0));
+    for (int index = 0; index < items.length; index++) {
+        total += valueNumber(items[index]);
+    }
+    return floatValue(total);
+}
+
+private Value filterSort(Value value) {
+    if (value.kind != valueSequence()) {
+        return value;
+    }
+    Value[] sorted = [];
+    for (int index = 0; index < value.items.length; index++) {
+        sorted.add(value.items[index]);
+    }
+    for (int index = 1; index < sorted.length; index++) {
+        Value current = sorted[index];
+        int position = index - 1;
+        while (position >= 0 && valueText(sorted[position]).toLower() > valueText(current).toLower()) {
+            sorted[position + 1] = sorted[position];
+            position -= 1;
+        }
+        sorted[position + 1] = current;
+    }
+    return sequenceValue(sorted);
+}
+
+private Value filterUnique(Value value) {
+    if (value.kind != valueSequence()) {
+        return value;
+    }
+    Value[] unique = [];
+    string[] seen = [];
+    for (int index = 0; index < value.items.length; index++) {
+        string key = valueText(value.items[index]);
+        if (!seen.contains(key)) {
+            seen.add(key);
+            unique.add(value.items[index]);
+        }
+    }
+    return sequenceValue(unique);
+}
+
+private int wordCount(string text) {
+    int count = 0;
+    bool inside = false;
+    for (int index = 0; index < text.length; index++) {
+        char current = text[index];
+        bool space = current == ' ' || current == '\t' || current == '\n' || current == '\r';
+        if (!space && !inside) {
+            count += 1;
+        }
+        inside = !space;
+    }
+    return count;
+}
+
+private Value filterToJson(Value value) {
+    return safeStringValue(jsonOf(value));
+}
+
+private string jsonOf(Value value) {
+    if (isUndefined(value) || isNone(value)) {
+        return "null";
+    }
+    switch (value.kind) {
+        case valueBoolean() { return value.boolean ? "true" : "false"; }
+        case valueInteger() { return value.integer.toString(); }
+        case valueFloat() { return numberText(value.number); }
+        case valueString() { return quoteJson(value.text); }
+        case valueSequence() {
+            string result = "[";
+            for (int index = 0; index < value.items.length; index++) {
+                if (index != 0) {
+                    result += ", ";
+                }
+                result += jsonOf(value.items[index]);
+            }
+            return result + "]";
+        }
+        case valueMapping() {
+            string result = "{";
+            string[] keys = value.members.keys();
+            bool first = true;
+            for (int index = 0; index < keys.length; index++) {
+                if (!first) {
+                    result += ", ";
+                }
+                result += quoteJson(keys[index]) + ": " + jsonOf(value.members[keys[index]]);
+                first = false;
+            }
+            return result + "}";
+        }
+        else { return "null"; }
+    }
+}
+
+private string quoteJson(string text) {
+    string result = "\"";
+    for (int index = 0; index < text.length; index++) {
+        char current = text[index];
+        if (current == '"') {
+            result += "\\\"";
+        } else if (current == '\\') {
+            result += "\\\\";
+        } else if (current == '\n') {
+            result += "\\n";
+        } else if (current == '\r') {
+            result += "\\r";
+        } else if (current == '\t') {
+            result += "\\t";
+        } else {
+            result += current.toString();
+        }
+    }
+    return result + "\"";
+}

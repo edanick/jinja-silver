@@ -1,0 +1,596 @@
+mod export engine;
+
+import {Exception} from exception;
+import * from math;
+import * from nodes;
+import * from values;
+import * from lexer;
+import * from parser;
+import * from context;
+import * from filters;
+import * from tests;
+
+// Template configuration and the interpreter that walks a parse tree. A
+// template owns its tree; an environment owns the source map and the settings.
+// Rendering creates a fresh scope chain for each call.
+
+public class Environment {
+    public prop string variableStart;
+    public prop string variableEnd;
+    public prop string blockStart;
+    public prop string blockEnd;
+    public prop string commentStart;
+    public prop string commentEnd;
+    public prop bool autoEscape;
+    public prop bool strictUndefined;
+    public prop bool trimBlocks;
+    public prop bool lstripBlocks;
+    public prop bool keepTrailingNewline;
+    public prop dict<string, string> sources;
+
+    construct {
+        this.variableStart = "{{";
+        this.variableEnd = "}}";
+        this.blockStart = "{%";
+        this.blockEnd = "%}";
+        this.commentStart = "{#";
+        this.commentEnd = "#}";
+        this.autoEscape = false;
+        this.strictUndefined = false;
+        this.trimBlocks = false;
+        this.lstripBlocks = false;
+        this.keepTrailingNewline = false;
+        this.sources = {};
+    }
+
+    public void addTemplate(string name, string source) {
+        this.sources[name] = source;
+    }
+
+    public bool hasTemplate(string name) {
+        return this.sources.contains(name);
+    }
+
+    public Node parse(string source) {
+        Lexer scanner = new Lexer();
+        scanner.variableStart = this.variableStart;
+        scanner.variableEnd = this.variableEnd;
+        scanner.blockStart = this.blockStart;
+        scanner.blockEnd = this.blockEnd;
+        scanner.commentStart = this.commentStart;
+        scanner.commentEnd = this.commentEnd;
+        scanner.trimBlocks = this.trimBlocks;
+        scanner.lstripBlocks = this.lstripBlocks;
+        scanner.keepTrailingNewline = this.keepTrailingNewline;
+        return parseTokens(scanner.scan(source));
+    }
+
+    public Template templateFromString(string source) {
+        return new Template(this, this.parse(source));
+    }
+
+    public Template templateByName(string name) {
+        if (!this.sources.contains(name)) {
+            throw new Exception("template '" + name + "' is not registered");
+        }
+        return new Template(this, this.parse(this.sources[name]));
+    }
+
+    public string renderString(string source, dict<string, Value> data) {
+        return this.templateFromString(source).render(data);
+    }
+
+    public string renderTemplate(string name, dict<string, Value> data) {
+        return this.templateByName(name).render(data);
+    }
+}
+
+public class Template {
+    public prop Environment environment;
+    public prop Node tree;
+
+    construct(Environment environment, Node tree) {
+        this.environment = environment;
+        this.tree = tree;
+    }
+
+    public string render(dict<string, Value> data) {
+        Renderer renderer = new Renderer(this.environment);
+        return renderer.render(this.tree, data);
+    }
+}
+
+public class Renderer {
+    public prop Environment environment;
+    public prop dict<string, Node> overrides;
+    public prop bool breakSignal;
+    public prop bool continueSignal;
+
+    construct(Environment environment) {
+        this.environment = environment;
+        this.overrides = {};
+        this.breakSignal = false;
+        this.continueSignal = false;
+    }
+
+    public string render(Node tree, dict<string, Value> data) {
+        Context root = newContext(data);
+        string parentName = "";
+        for (int index = 0; index < tree.body.length; index++) {
+            Node node = tree.body[index];
+            if (node.kind == nodeBlock()) {
+                this.overrides[node.names[0]] = node;
+            }
+            if (node.kind == nodeExtends()) {
+                Value nameValue = this.evaluate(node.args[0], root);
+                parentName = valueText(nameValue);
+            }
+        }
+        if (parentName.length != 0) {
+            if (!this.environment.sources.contains(parentName)) {
+                throw new Exception("template '" + parentName + "' is not registered");
+            }
+            Node parent = this.environment.parse(this.environment.sources[parentName]);
+            return this.renderNodes(parent.body, root);
+        }
+        return this.renderNodes(tree.body, root);
+    }
+
+    public string renderNodes(Node[] nodes, Context context) {
+        string result = "";
+        for (int index = 0; index < nodes.length; index++) {
+            if (this.breakSignal || this.continueSignal) {
+                break;
+            }
+            result += this.renderNode(nodes[index], context);
+        }
+        return result;
+    }
+
+    private string renderNode(Node node, Context context) {
+        switch (node.kind) {
+            case nodeText() { return node.text; }
+            case nodeOutput() {
+                if (node.args.length == 0) {
+                    return "";
+                }
+                return this.emit(this.evaluate(node.args[0], context));
+            }
+            case nodeTemplate() { return this.renderNodes(node.body, context); }
+            case nodeIf() { return this.renderIf(node, context); }
+            case nodeFor() { return this.renderFor(node, context); }
+            case nodeSet() {
+                if (node.args.length != 0) {
+                    context.set(node.names[0], this.evaluate(node.args[0], context));
+                } else {
+                    context.set(node.names[0], safeStringValue(this.renderNodes(node.body, context)));
+                }
+                return "";
+            }
+            case nodeInclude() { return this.renderInclude(node, context); }
+            case nodeBlock() { return this.renderBlock(node, context); }
+            case nodeMacro() {
+                context.set(node.names[0], macroValue(node.names[0], node.names[1..node.names.length], node));
+                return "";
+            }
+            case nodeFilterBlock() { return this.renderFilterBlock(node, context); }
+            case nodeWith() {
+                Context scope = context.child();
+                for (int index = 0; index < node.names.length && index < node.args.length; index++) {
+                    scope.set(node.names[index], this.evaluate(node.args[index], context));
+                }
+                return this.renderNodes(node.body, scope);
+            }
+            case nodeBreak() { this.breakSignal = true; return ""; }
+            case nodeContinue() { this.continueSignal = true; return ""; }
+            default { return ""; }
+        }
+    }
+
+    private string emit(Value value) {
+        string text = valueText(value);
+        if (this.environment.autoEscape && !value.safe && !isUndefined(value)) {
+            return escapeHtml(text);
+        }
+        return text;
+    }
+
+    private string renderIf(Node node, Context context) {
+        if (isTrue(this.evaluate(node.args[0], context))) {
+            return this.renderNodes(node.body, context);
+        }
+        for (int index = 0; index < node.otherwise.length; index++) {
+            Node branch = node.otherwise[index];
+            if (branch.kind == nodeElse()) {
+                return this.renderNodes(branch.body, context);
+            }
+            if (branch.kind == nodeIf() && isTrue(this.evaluate(branch.args[0], context))) {
+                return this.renderNodes(branch.body, context);
+            }
+        }
+        return "";
+    }
+
+    private string renderFor(Node node, Context context) {
+        Value iterable = this.evaluate(node.args[0], context);
+        Value[] items = this.toItems(iterable);
+        string result = "";
+        bool any = false;
+        for (int index = 0; index < items.length; index++) {
+            any = true;
+            Context scope = context.child();
+            scope.set(node.names[0], items[index]);
+            scope.set("loop", loopValue(index, items.length));
+            this.breakSignal = false;
+            this.continueSignal = false;
+            result += this.renderNodes(node.body, scope);
+            if (this.breakSignal) {
+                this.breakSignal = false;
+                break;
+            }
+            this.continueSignal = false;
+        }
+        if (!any) {
+            result = this.renderNodes(node.otherwise, context);
+        }
+        return result;
+    }
+
+    private Value[] toItems(Value value) {
+        Value[] items = [];
+        if (isUndefined(value)) {
+            return items;
+        }
+        if (value.kind == valueSequence()) {
+            return value.items;
+        }
+        if (value.kind == valueString()) {
+            for (int index = 0; index < value.text.length; index++) {
+                items.add(stringValue(value.text[index].toString()));
+            }
+            return items;
+        }
+        if (value.kind == valueMapping()) {
+            string[] keys = value.members.keys();
+            for (int index = 0; index < keys.length; index++) {
+                items.add(value.members[keys[index]]);
+            }
+            return items;
+        }
+        return items;
+    }
+
+    private string renderInclude(Node node, Context context) {
+        string name = valueText(this.evaluate(node.args[0], context));
+        if (!this.environment.sources.contains(name)) {
+            return "";
+        }
+        Node tree = this.environment.parse(this.environment.sources[name]);
+        Renderer nested = new Renderer(this.environment);
+        return nested.renderNodes(tree.body, context);
+    }
+
+    private string renderBlock(Node node, Context context) {
+        string name = node.names[0];
+        if (this.overrides.contains(name)) {
+            Node chosen = this.overrides[name];
+            Context scope = context.child();
+            scope.set("super", safeStringValue(this.renderNodes(node.body, context)));
+            return this.renderNodes(chosen.body, scope);
+        }
+        return this.renderNodes(node.body, context);
+    }
+
+    private string renderFilterBlock(Node node, Context context) {
+        Node filter = node.args[0];
+        Value[] arguments = [];
+        for (int index = 1; index < filter.args.length; index++) {
+            arguments.add(this.evaluate(filter.args[index], context));
+        }
+        Value input = safeStringValue(this.renderNodes(node.body, context));
+        return this.emit(applyFilter(filter.text, input, arguments));
+    }
+
+    public Value evaluate(Node node, Context context) {
+        if (node == null) {
+            return undefinedValue();
+        }
+        switch (node.kind) {
+            case nodeConstant() { return this.constant(node); }
+            case nodeName() {
+                Value value = context.resolve(node.text);
+                if (this.environment.strictUndefined && isUndefined(value)) {
+                    throw new Exception("undefined template variable '" + node.text + "'");
+                }
+                return value;
+            }
+            case nodeList() {
+                Value[] items = [];
+                for (int index = 0; index < node.args.length; index++) {
+                    items.add(this.evaluate(node.args[index], context));
+                }
+                return sequenceValue(items);
+            }
+            case nodeMapping() {
+                dict<string, Value> members = {};
+                for (int index = 0; index + 1 < node.args.length; index += 2) {
+                    string key = valueText(this.evaluate(node.args[index], context));
+                    members[key] = this.evaluate(node.args[index + 1], context);
+                }
+                return mappingValue(members);
+            }
+            case nodeUnary() {
+                Value operand = this.evaluate(node.args[0], context);
+                if (node.text == "-") {
+                    if (operand.kind == valueInteger()) {
+                        return integerValue(-operand.integer);
+                    }
+                    return floatValue(-operand.number);
+                }
+                return operand;
+            }
+            case nodeBinary() { return this.binary(node, context); }
+            case nodeCompare() { return this.compare(node, context); }
+            case nodeAnd() {
+                Value left = this.evaluate(node.args[0], context);
+                if (!isTrue(left)) {
+                    return left;
+                }
+                return this.evaluate(node.args[1], context);
+            }
+            case nodeOr() {
+                Value left = this.evaluate(node.args[0], context);
+                if (isTrue(left)) {
+                    return left;
+                }
+                return this.evaluate(node.args[1], context);
+            }
+            case nodeNot() { return booleanValue(!isTrue(this.evaluate(node.args[0], context))); }
+            case nodeConcat() {
+                string text = "";
+                for (int index = 0; index < node.args.length; index++) {
+                    text += valueText(this.evaluate(node.args[index], context));
+                }
+                return stringValue(text);
+            }
+            case nodeGetattr() { return this.attribute(node, context); }
+            case nodeGetitem() { return this.item(node, context); }
+            case nodeCall() { return this.call(node, context); }
+            case nodeFilter() {
+                int start = 0;
+                if (node.args.length > 0 && node.args[0].kind == nodeConstant() && node.args[0].literalKind == literalNone()) {
+                    start = 1;
+                }
+                Value input = start < node.args.length ? this.evaluate(node.args[start], context) : undefinedValue();
+                Value[] arguments = [];
+                for (int index = start + 1; index < node.args.length; index++) {
+                    Value argument = this.evaluate(node.args[index], context);
+                    if (node.args[index].kind == nodeKeyword()) {
+                        continue;
+                    }
+                    arguments.add(argument);
+                }
+                return applyFilter(node.text, input, arguments);
+            }
+            case nodeTest() {
+                Value input = this.evaluate(node.args[0], context);
+                Value[] arguments = [];
+                for (int index = 1; index < node.args.length; index++) {
+                    arguments.add(this.evaluate(node.args[index], context));
+                }
+                return booleanValue(applyTest(node.text, input, arguments));
+            }
+            case nodeConditional() {
+                if (isTrue(this.evaluate(node.args[1], context))) {
+                    return this.evaluate(node.args[0], context);
+                }
+                return this.evaluate(node.args[2], context);
+            }
+            case nodeText() { return stringValue(node.text); }
+            default { return undefinedValue(); }
+        }
+    }
+
+    private Value constant(Node node) {
+        switch (node.literalKind) {
+            case literalNone() { return noneValue(); }
+            case literalBool() { return booleanValue(node.boolean); }
+            case literalInteger() { return integerValue(node.integer); }
+            case literalFloat() { return floatValue(node.number); }
+            case literalString() { return stringValue(node.text); }
+            default { return undefinedValue(); }
+        }
+    }
+
+    private Value binary(Node node, Context context) {
+        Value left = this.evaluate(node.args[0], context);
+        Value right = this.evaluate(node.args[1], context);
+        string operator = node.text;
+        if (operator == "+" && left.kind == valueString() && right.kind == valueString()) {
+            return stringValue(left.text + right.text);
+        }
+        bool integral = left.kind == valueInteger() && right.kind == valueInteger();
+        float64 a = valueNumber(left);
+        float64 b = valueNumber(right);
+        if (operator == "+") {
+            if (integral) {
+                return integerValue(left.integer + right.integer);
+            }
+            return floatValue(a + b);
+        }
+        if (operator == "-") {
+            if (integral) {
+                return integerValue(left.integer - right.integer);
+            }
+            return floatValue(a - b);
+        }
+        if (operator == "*") {
+            if (integral) {
+                return integerValue(left.integer * right.integer);
+            }
+            return floatValue(a * b);
+        }
+        if (operator == "/") {
+            if (b == 0.0) {
+                throw new Exception("division by zero in template expression");
+            }
+            return floatValue(a / b);
+        }
+        if (operator == "//") {
+            if (b == 0.0) {
+                throw new Exception("division by zero in template expression");
+            }
+            float64 quotient = math.floor(a / b);
+            if (integral) {
+                return integerValue(int(quotient));
+            }
+            return floatValue(quotient);
+        }
+        if (operator == "%") {
+            if (integral) {
+                if (right.integer == 0) {
+                    throw new Exception("division by zero in template expression");
+                }
+                return integerValue(left.integer % right.integer);
+            }
+            return floatValue(a % b);
+        }
+        if (operator == "**") {
+            return floatValue(math.pow(a, b));
+        }
+        return undefinedValue();
+    }
+
+    private Value compare(Node node, Context context) {
+        Value left = this.evaluate(node.args[0], context);
+        Value right = this.evaluate(node.args[1], context);
+        string operator = node.text;
+        if (operator == "==") {
+            return booleanValue(valueEquals(left, right));
+        }
+        if (operator == "!=") {
+            return booleanValue(!valueEquals(left, right));
+        }
+        if (operator == "in" || operator == "not in") {
+            bool found = this.contains(right, left);
+            return booleanValue(operator == "in" ? found : !found);
+        }
+        float64 a = valueNumber(left);
+        float64 b = valueNumber(right);
+        if (left.kind == valueString() && right.kind == valueString()) {
+            if (operator == "<") {
+                return booleanValue(left.text < right.text);
+            }
+            if (operator == ">") {
+                return booleanValue(left.text > right.text);
+            }
+            if (operator == "<=") {
+                return booleanValue(left.text <= right.text);
+            }
+            if (operator == ">=") {
+                return booleanValue(left.text >= right.text);
+            }
+        }
+        if (operator == "<") {
+            return booleanValue(a < b);
+        }
+        if (operator == ">") {
+            return booleanValue(a > b);
+        }
+        if (operator == "<=") {
+            return booleanValue(a <= b);
+        }
+        if (operator == ">=") {
+            return booleanValue(a >= b);
+        }
+        return booleanValue(false);
+    }
+
+    private bool contains(Value container, Value needle) {
+        if (isUndefined(container)) {
+            return false;
+        }
+        if (container.kind == valueString()) {
+            return container.text.contains(valueText(needle));
+        }
+        Value[] items = [];
+        if (container.kind == valueSequence()) {
+            items = container.items;
+        } else if (container.kind == valueMapping()) {
+            string[] keys = container.members.keys();
+            for (int index = 0; index < keys.length; index++) {
+                items.add(stringValue(keys[index]));
+            }
+        }
+        for (int index = 0; index < items.length; index++) {
+            if (valueEquals(items[index], needle)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Value attribute(Node node, Context context) {
+        Value object = this.evaluate(node.args[0], context);
+        string name = node.text;
+        if (!isUndefined(object) && object.kind == valueMapping()) {
+            if (name == "keys" || name == "values" || name == "items") {
+                Value[] items = [];
+                string[] keys = object.members.keys();
+                for (int index = 0; index < keys.length; index++) {
+                    Value key = stringValue(keys[index]);
+                    if (name == "keys") {
+                        items.add(key);
+                    } else if (name == "values") {
+                        items.add(object.members[keys[index]]);
+                    } else {
+                        Value[] pair = [key, object.members[keys[index]]];
+                        items.add(sequenceValue(pair));
+                    }
+                }
+                return sequenceValue(items);
+            }
+        }
+        return valueMember(object, name);
+    }
+
+    private Value item(Node node, Context context) {
+        Value object = this.evaluate(node.args[0], context);
+        Value key = this.evaluate(node.args[1], context);
+        if (object.kind == valueMapping() || object.kind == valueLoop()) {
+            return valueMember(object, valueText(key));
+        }
+        return valueAt(object, key.integer);
+    }
+
+    private Value call(Node node, Context context) {
+        Value callee = this.evaluate(node.args[0], context);
+        if (isUndefined(callee)) {
+            return undefinedValue();
+        }
+        if (callee.kind == valueString() && callee.safe) {
+            return callee;
+        }
+        if (callee.kind != valueMacro()) {
+            return undefinedValue();
+        }
+        Node definition = callee.body;
+        Context scope = context.child();
+        for (int index = 0; index < callee.parameters.length; index++) {
+            Value argument = undefinedValue();
+            if (index + 1 < node.args.length) {
+                argument = this.evaluate(node.args[index + 1], context);
+            }
+            if (isUndefined(argument) && index < definition.args.length) {
+                argument = this.evaluate(definition.args[index], context);
+            }
+            scope.set(callee.parameters[index], argument);
+        }
+        return safeStringValue(this.renderNodes(definition.body, scope));
+    }
+}
+
+public string renderTemplateString(string source, dict<string, Value> data) {
+    Environment environment = new Environment();
+    return environment.renderString(source, data);
+}

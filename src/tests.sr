@@ -1,0 +1,104 @@
+mod export tests;
+
+import * from values;
+import * from filters;
+
+// Built-in tests. A test answers a yes/no question about one value; comparison
+// spellings are accepted as tests as well, as they are in common template use.
+
+public bool applyTest(string name, Value value, Value[] arguments) {
+    switch (name) {
+        case "defined" { return !isUndefined(value); }
+        case "undefined" { return isUndefined(value); }
+        case "none" { return isNone(value); }
+        case "boolean" { return !isUndefined(value) && value.kind == valueBoolean(); }
+        case "true" { return !isUndefined(value) && value.kind == valueBoolean() && value.boolean; }
+        case "false" { return !isUndefined(value) && value.kind == valueBoolean() && !value.boolean; }
+        case "integer" { return !isUndefined(value) && value.kind == valueInteger(); }
+        case "float" { return !isUndefined(value) && value.kind == valueFloat(); }
+        case "number" { return !isUndefined(value) && (value.kind == valueInteger() || value.kind == valueFloat()); }
+        case "string" { return !isUndefined(value) && value.kind == valueString(); }
+        case "sequence" { return !isUndefined(value) && (value.kind == valueSequence() || value.kind == valueString() || value.kind == valueLoop()); }
+        case "mapping" { return !isUndefined(value) && (value.kind == valueMapping() || value.kind == valueLoop()); }
+        case "iterable" { return !isUndefined(value) && (value.kind == valueSequence() || value.kind == valueMapping() || value.kind == valueString() || value.kind == valueLoop()); }
+        case "callable" { return !isUndefined(value) && value.kind == valueMacro(); }
+        case "even" { return !isUndefined(value) && value.integer % 2 == 0; }
+        case "odd" { return !isUndefined(value) && value.integer % 2 != 0; }
+        case "divisibleby" { return divideBy(value, argumentNumber(arguments, 0)); }
+        case "lower" { return !isUndefined(value) && valueText(value) == valueText(value).toLower(); }
+        case "upper" { return !isUndefined(value) && valueText(value) == valueText(value).toUpper(); }
+        case "escaped" { return !isUndefined(value) && value.safe; }
+        case "filter" { return hasFilter(argumentText(arguments, 0, "")); }
+        case "test" { return hasTest(argumentText(arguments, 0, "")); }
+        case "sameas" { return valueEquals(value, argumentAt(arguments, 0)); }
+        case "in" { return containsValue(argumentAt(arguments, 0), value); }
+        case "==" { return valueEquals(value, argumentAt(arguments, 0)); }
+        case "eq" { return valueEquals(value, argumentAt(arguments, 0)); }
+        case "equalto" { return valueEquals(value, argumentAt(arguments, 0)); }
+        case "!=" { return !valueEquals(value, argumentAt(arguments, 0)); }
+        case "ne" { return !valueEquals(value, argumentAt(arguments, 0)); }
+        case ">" { return valueNumber(value) > argumentNumber(arguments, 0); }
+        case "gt" { return valueNumber(value) > argumentNumber(arguments, 0); }
+        case "greaterthan" { return valueNumber(value) > argumentNumber(arguments, 0); }
+        case ">=" { return valueNumber(value) >= argumentNumber(arguments, 0); }
+        case "ge" { return valueNumber(value) >= argumentNumber(arguments, 0); }
+        case "<" { return valueNumber(value) < argumentNumber(arguments, 0); }
+        case "lt" { return valueNumber(value) < argumentNumber(arguments, 0); }
+        case "lessthan" { return valueNumber(value) < argumentNumber(arguments, 0); }
+        case "<=" { return valueNumber(value) <= argumentNumber(arguments, 0); }
+        case "le" { return valueNumber(value) <= argumentNumber(arguments, 0); }
+        default { return false; }
+    }
+}
+
+public bool hasTest(string name) {
+    string[] known = ["defined", "undefined", "none", "boolean", "true", "false", "integer", "float", "number", "string", "sequence", "mapping", "iterable", "callable", "even", "odd", "divisibleby", "lower", "upper", "escaped", "filter", "test", "sameas", "in", "==", "eq", "equalto", "!=", "ne", ">", "gt", "greaterthan", ">=", "ge", "<", "lt", "lessthan", "<=", "le"];
+    return known.contains(name);
+}
+
+private Value argumentAt(Value[] arguments, int index) {
+    if (index < 0 || index >= arguments.length) {
+        return undefinedValue();
+    }
+    return arguments[index];
+}
+
+private string argumentText(Value[] arguments, int index, string fallback) {
+    Value value = argumentAt(arguments, index);
+    if (isUndefined(value)) {
+        return fallback;
+    }
+    return valueText(value);
+}
+
+private float64 argumentNumber(Value[] arguments, int index) {
+    return valueNumber(argumentAt(arguments, index));
+}
+
+private bool divideBy(Value value, float64 divisor) {
+    if (isUndefined(value) || divisor == 0.0) {
+        return false;
+    }
+    return value.number % divisor == 0.0;
+}
+
+private bool containsValue(Value container, Value needle) {
+    if (isUndefined(container)) {
+        return false;
+    }
+    if (container.kind == valueString()) {
+        return container.text.contains(valueText(needle));
+    }
+    if (container.kind == valueSequence()) {
+        for (int index = 0; index < container.items.length; index++) {
+            if (valueEquals(container.items[index], needle)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (container.kind == valueMapping()) {
+        return container.members.contains(valueText(needle));
+    }
+    return false;
+}

@@ -1,0 +1,332 @@
+mod export values;
+
+import * from nodes;
+
+// Dynamic values carried by a template. A value is a tagged record: the kind
+// says which field is meaningful. Every value of an unknown name is the
+// undefined value, and every operation on it is defined here in one place.
+
+public int valueUndefined() << 0;
+public int valueNone() << 1;
+public int valueBoolean() << 2;
+public int valueInteger() << 3;
+public int valueFloat() << 4;
+public int valueString() << 5;
+public int valueSequence() << 6;
+public int valueMapping() << 7;
+public int valueMacro() << 8;
+public int valueLoop() << 9;
+
+public class Value {
+    public prop int kind;
+    public prop int integer;
+    public prop float64 number;
+    public prop bool boolean;
+    public prop string text;
+    public prop Value[] items;
+    public prop dict<string, Value> members;
+    public prop bool safe;
+
+    // Macro fields. The body is a node tree from the parser; parameters are
+    // the names bound when the macro is called.
+    public prop Node body;
+    public prop string[] parameters;
+    public prop string name;
+
+    construct(int kind) {
+        this.kind = kind;
+        this.integer = 0;
+        this.number = 0.0;
+        this.boolean = false;
+        this.text = "";
+        this.items = [];
+        this.members = {};
+        this.safe = false;
+        this.body = null;
+        this.parameters = [];
+        this.name = "";
+    }
+}
+
+public Value undefinedValue() {
+    return new Value(valueUndefined());
+}
+
+public Value noneValue() {
+    return new Value(valueNone());
+}
+
+public Value booleanValue(bool flag) {
+    Value value = new Value(valueBoolean());
+    value.boolean = flag;
+    return value;
+}
+
+public Value integerValue(int number) {
+    Value value = new Value(valueInteger());
+    value.integer = number;
+    value.number = float64(number);
+    return value;
+}
+
+public Value floatValue(float64 number) {
+    Value value = new Value(valueFloat());
+    value.number = number;
+    value.integer = int(number);
+    return value;
+}
+
+public Value stringValue(string text) {
+    Value value = new Value(valueString());
+    value.text = text;
+    return value;
+}
+
+public Value safeStringValue(string text) {
+    Value value = stringValue(text);
+    value.safe = true;
+    return value;
+}
+
+public Value sequenceValue(Value[] items) {
+    Value value = new Value(valueSequence());
+    value.items = items;
+    return value;
+}
+
+public Value mappingValue(dict<string, Value> members) {
+    Value value = new Value(valueMapping());
+    value.members = members;
+    return value;
+}
+
+public Value macroValue(string name, string[] parameters, Node body) {
+    Value value = new Value(valueMacro());
+    value.name = name;
+    value.parameters = parameters;
+    value.body = body;
+    value.safe = true;
+    return value;
+}
+
+public Value loopValue(int index, int total) {
+    Value value = new Value(valueLoop());
+    value.integer = index;
+    value.members["index"] = integerValue(index + 1);
+    value.members["index0"] = integerValue(index);
+    value.members["revindex"] = integerValue(total - index);
+    value.members["revindex0"] = integerValue(total - index - 1);
+    value.members["first"] = booleanValue(index == 0);
+    value.members["last"] = booleanValue(index == total - 1);
+    value.members["length"] = integerValue(total);
+    return value;
+}
+
+public bool isUndefined(Value value) {
+    return value == null || value.kind == valueUndefined();
+}
+
+public bool isNone(Value value) {
+    return value != null && value.kind == valueNone();
+}
+
+public bool isTrue(Value value) {
+    if (value == null) {
+        return false;
+    }
+    switch (value.kind) {
+        case valueBoolean() { return value.boolean; }
+        case valueInteger() { return value.integer != 0; }
+        case valueFloat() { return value.number != 0.0; }
+        case valueString() { return value.text.length != 0; }
+        case valueSequence() { return value.items.length != 0; }
+        case valueMapping() { return value.members.count() != 0; }
+        else { return false; }
+    }
+}
+
+public string typeName(Value value) {
+    if (value == null) {
+        return "undefined";
+    }
+    switch (value.kind) {
+        case valueUndefined() { return "undefined"; }
+        case valueNone() { return "none"; }
+        case valueBoolean() { return "boolean"; }
+        case valueInteger() { return "integer"; }
+        case valueFloat() { return "float"; }
+        case valueString() { return "string"; }
+        case valueSequence() { return "sequence"; }
+        case valueMapping() { return "mapping"; }
+        case valueMacro() { return "macro"; }
+        case valueLoop() { return "loop"; }
+        else { return "unknown"; }
+    }
+}
+
+public string numberText(float64 number) {
+    string text = number.toString();
+    if (text.contains(".") || text.contains("e") || text.contains("E")) {
+        return text;
+    }
+    return text + ".0";
+}
+
+public string valueText(Value value) {
+    if (value == null) {
+        return "";
+    }
+    switch (value.kind) {
+        case valueUndefined() { return ""; }
+        case valueNone() { return "none"; }
+        case valueBoolean() { return value.boolean ? "true" : "false"; }
+        case valueInteger() { return value.integer.toString(); }
+        case valueFloat() { return numberText(value.number); }
+        case valueString() { return value.text; }
+        case valueSequence() {
+            string result = "[";
+            for (int index = 0; index < value.items.length; index++) {
+                if (index != 0) {
+                    result += ", ";
+                }
+                result += valueText(value.items[index]);
+            }
+            return result + "]";
+        }
+        case valueMapping() { return "{...}"; }
+        case valueMacro() { return "<macro " + value.name + ">"; }
+        case valueLoop() { return "<loop>"; }
+        else { return ""; }
+    }
+}
+
+public int valueLength(Value value) {
+    if (value == null) {
+        return 0;
+    }
+    switch (value.kind) {
+        case valueString() { return value.text.length; }
+        case valueSequence() { return value.items.length; }
+        case valueMapping() { return value.members.count(); }
+        case valueLoop() { return value.members.count(); }
+        else { return 0; }
+    }
+}
+
+public Value valueAt(Value value, int index) {
+    if (value == null) {
+        return undefinedValue();
+    }
+    switch (value.kind) {
+        case valueString() {
+            if (index < 0 || index >= value.text.length) {
+                return undefinedValue();
+            }
+            return stringValue(value.text[index].toString());
+        }
+        case valueSequence() {
+            if (index < 0 || index >= value.items.length) {
+                return undefinedValue();
+            }
+            return value.items[index];
+        }
+        case valueMapping() {
+            string key = index.toString();
+            if (!value.members.contains(key)) {
+                return undefinedValue();
+            }
+            return value.members[key];
+        }
+        else { return undefinedValue(); }
+    }
+}
+
+public Value valueMember(Value value, string name) {
+    if (value == null) {
+        return undefinedValue();
+    }
+    if (value.kind == valueMapping() || value.kind == valueLoop()) {
+        if (value.members.contains(name)) {
+            return value.members[name];
+        }
+        return undefinedValue();
+    }
+    if (value.kind == valueString()) {
+        switch (name) {
+            case "length" { return integerValue(value.text.length); }
+            case "upper" { return stringValue(value.text.toUpper()); }
+            case "lower" { return stringValue(value.text.toLower()); }
+            else { return undefinedValue(); }
+        }
+    }
+    if (value.kind == valueSequence()) {
+        switch (name) {
+            case "length" { return integerValue(value.items.length); }
+            else { return undefinedValue(); }
+        }
+    }
+    return undefinedValue();
+}
+
+public bool valueEquals(Value left, Value right) {
+    if (isUndefined(left) && isUndefined(right)) {
+        return true;
+    }
+    if (isUndefined(left) || isUndefined(right)) {
+        return false;
+    }
+    if (left.kind == valueNone() || right.kind == valueNone()) {
+        return left.kind == right.kind;
+    }
+    switch (left.kind) {
+        case valueBoolean() {
+            if (right.kind == valueBoolean()) {
+                return left.boolean == right.boolean;
+            }
+            if (right.kind == valueInteger()) {
+                return int(left.boolean) == right.integer;
+            }
+            return false;
+        }
+        case valueInteger() {
+            if (right.kind == valueInteger()) {
+                return left.integer == right.integer;
+            }
+            if (right.kind == valueFloat()) {
+                return left.number == right.number;
+            }
+            return false;
+        }
+        case valueFloat() {
+            if (right.kind == valueFloat() || right.kind == valueInteger()) {
+                return left.number == right.number;
+            }
+            return false;
+        }
+        case valueString() {
+            return right.kind == valueString() && left.text == right.text;
+        }
+        case valueSequence() {
+            if (right.kind != valueSequence() || left.items.length != right.items.length) {
+                return false;
+            }
+            for (int index = 0; index < left.items.length; index++) {
+                if (!valueEquals(left.items[index], right.items[index])) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        else { return left == right; }
+    }
+}
+
+public float64 valueNumber(Value value) {
+    if (value == null) {
+        return 0.0;
+    }
+    if (value.kind == valueString() && value.text.isDigits()) {
+        return float64(int(value.text));
+    }
+    return value.number;
+}

@@ -1,0 +1,492 @@
+mod export lexer;
+
+import {Exception} from exception;
+
+// Template scanner. It splits a document into data text and the contents of
+// three construct kinds: printed expressions, statements, and comments. The
+// scanner is deliberately character based: it needs no regular expressions and
+// it keeps exact line numbers for diagnostics.
+
+public int tokenData() << 0;
+public int tokenName() << 1;
+public int tokenString() << 2;
+public int tokenInteger() << 3;
+public int tokenFloat() << 4;
+public int tokenOperator() << 5;
+public int tokenVariableBegin() << 6;
+public int tokenVariableEnd() << 7;
+public int tokenBlockBegin() << 8;
+public int tokenBlockEnd() << 9;
+public int tokenCommentBegin() << 10;
+public int tokenCommentEnd() << 11;
+public int tokenRawBegin() << 12;
+public int tokenRawEnd() << 13;
+public int tokenEnd() << 14;
+
+public class Token {
+    public prop int kind;
+    public prop string text;
+    public prop int line;
+
+    construct(int kind, string text, int line) {
+        this.kind = kind;
+        this.text = text;
+        this.line = line;
+    }
+
+    public bool isName(string name) {
+        return this.kind == tokenName() && this.text == name;
+    }
+
+    public bool isOperator(string operator) {
+        return this.kind == tokenOperator() && this.text == operator;
+    }
+}
+
+public class TokenStream {
+    private prop Token[] tokens;
+    private prop int position;
+
+    construct(Token[] tokens) {
+        this.tokens = tokens;
+        this.position = 0;
+    }
+
+    public Token current() {
+        if (this.position >= this.tokens.length) {
+            return this.tokens[this.tokens.length - 1];
+        }
+        return this.tokens[this.position];
+    }
+
+    public Token look(int offset) {
+        int index = this.position + offset;
+        if (index < 0) {
+            index = 0;
+        }
+        if (index >= this.tokens.length) {
+            index = this.tokens.length - 1;
+        }
+        return this.tokens[index];
+    }
+
+    public Token advance() {
+        Token result = this.current();
+        if (this.position < this.tokens.length - 1) {
+            this.position += 1;
+        }
+        return result;
+    }
+
+    public bool isEnd() {
+        return this.current().kind == tokenEnd();
+    }
+
+    public bool atName(string name) {
+        return this.current().isName(name);
+    }
+
+    public bool atOperator(string operator) {
+        return this.current().isOperator(operator);
+    }
+
+    public bool skipName(string name) {
+        if (this.atName(name)) {
+            this.advance();
+            return true;
+        }
+        return false;
+    }
+
+    public bool skipOperator(string operator) {
+        if (this.atOperator(operator)) {
+            this.advance();
+            return true;
+        }
+        return false;
+    }
+
+    public Token expectName(string name) {
+        if (!this.atName(name)) {
+            throw new Exception("line " + this.current().line.toString() + ": expected '" + name + "' but found '" + this.current().text + "'");
+        }
+        return this.advance();
+    }
+
+    public Token expectOperator(string operator) {
+        if (!this.atOperator(operator)) {
+            throw new Exception("line " + this.current().line.toString() + ": expected '" + operator + "' but found '" + this.current().text + "'");
+        }
+        return this.advance();
+    }
+
+    public Token expectKind(int kind, string description) {
+        if (this.current().kind != kind) {
+            throw new Exception("line " + this.current().line.toString() + ": expected " + description + " but found '" + this.current().text + "'");
+        }
+        return this.advance();
+    }
+
+    public int offset() {
+        return this.position;
+    }
+
+    public void rewind(int position) {
+        this.position = position;
+    }
+}
+
+public class Lexer {
+    public prop string variableStart;
+    public prop string variableEnd;
+    public prop string blockStart;
+    public prop string blockEnd;
+    public prop string commentStart;
+    public prop string commentEnd;
+    public prop bool trimBlocks;
+    public prop bool lstripBlocks;
+    public prop bool keepTrailingNewline;
+
+    construct {
+        this.variableStart = "{{";
+        this.variableEnd = "}}";
+        this.blockStart = "{%";
+        this.blockEnd = "%}";
+        this.commentStart = "{#";
+        this.commentEnd = "#}";
+        this.trimBlocks = false;
+        this.lstripBlocks = false;
+        this.keepTrailingNewline = false;
+    }
+
+    public Token[] scan(string source) {
+        string text = source.replace("\r\n", "\n").replace("\r", "\n");
+        if (!this.keepTrailingNewline && text.length > 0 && text[text.length - 1] == '\n') {
+            text = text[0..text.length - 1];
+        }
+        Token[] tokens = [];
+        int position = 0;
+        int line = 1;
+        bool stripNext = false;
+        while (position < text.length) {
+            int blockAt = text.find(this.blockStart, position);
+            int variableAt = text.find(this.variableStart, position);
+            int commentAt = text.find(this.commentStart, position);
+            int nearest = -1;
+            int openingKind = tokenEnd();
+            if (blockAt >= 0 && (nearest < 0 || blockAt < nearest)) {
+                nearest = blockAt;
+                openingKind = tokenBlockBegin();
+            }
+            if (variableAt >= 0 && (nearest < 0 || variableAt < nearest)) {
+                nearest = variableAt;
+                openingKind = tokenVariableBegin();
+            }
+            if (commentAt >= 0 && (nearest < 0 || commentAt < nearest)) {
+                nearest = commentAt;
+                openingKind = tokenCommentBegin();
+            }
+            if (nearest < 0) {
+                string tail = text[position..text.length];
+                if (stripNext) {
+                    tail = trimStart(tail);
+                }
+                if (tail.length != 0) {
+                    tokens.add(new Token(tokenData(), tail, line));
+                }
+                break;
+            }
+            string plain = text[position..nearest];
+            if (stripNext) {
+                plain = trimStart(plain);
+            }
+            if (this.lstripBlocks && openingKind == tokenBlockBegin() && isBlankFromLineStart(plain)) {
+                plain = trimStart(plain);
+            }
+            if (plain.length != 0) {
+                tokens.add(new Token(tokenData(), plain, line));
+            }
+            line += countNewlines(plain);
+
+            string opening = "";
+            string closing = "";
+            int beginKind = openingKind;
+            int endKind = tokenEnd();
+            if (openingKind == tokenBlockBegin()) {
+                opening = this.blockStart;
+                closing = this.blockEnd;
+                endKind = tokenBlockEnd();
+            } else if (openingKind == tokenVariableBegin()) {
+                opening = this.variableStart;
+                closing = this.variableEnd;
+                endKind = tokenVariableEnd();
+            } else {
+                opening = this.commentStart;
+                closing = this.commentEnd;
+                endKind = tokenCommentEnd();
+            }
+            int cursor = nearest + opening.length;
+            bool leftTrim = false;
+            bool leftKeep = false;
+            if (cursor < text.length && text[cursor] == '-') {
+                leftTrim = true;
+                cursor += 1;
+            } else if (cursor < text.length && text[cursor] == '+') {
+                leftKeep = true;
+                cursor += 1;
+            }
+            if (leftTrim && !leftKeep && tokens.length != 0 && tokens[tokens.length - 1].kind == tokenData()) {
+                Token last = tokens[tokens.length - 1];
+                string trimmed = trimEnd(last.text);
+                last.text = trimmed;
+            }
+
+            int innerStart = cursor;
+            int innerEnd = this.findClosing(text, cursor, closing);
+            if (innerEnd < 0) {
+                throw new Exception("line " + line.toString() + ": unclosed construct, expected '" + closing + "'");
+            }
+            string inner = text[innerStart..innerEnd];
+            bool rightTrim = false;
+            string innerBody = inner;
+            if (innerBody.length > 0 && innerBody[innerBody.length - 1] == '-') {
+                rightTrim = true;
+                innerBody = innerBody[0..innerBody.length - 1];
+            } else if (innerBody.length > 0 && innerBody[innerBody.length - 1] == '+') {
+                innerBody = innerBody[0..innerBody.length - 1];
+            }
+            cursor = innerEnd + closing.length;
+            line += countNewlines(text[nearest..cursor]);
+            stripNext = rightTrim;
+
+            bool rawBlock = openingKind == tokenBlockBegin() && innerBody.trim() == "raw";
+            if (rawBlock) {
+                string rawEndTag = this.blockStart + " endraw " + this.blockEnd;
+                int closeRaw = text.find(rawEndTag, cursor);
+                if (closeRaw < 0) {
+                    throw new Exception("line " + line.toString() + ": unclosed raw block, expected 'endraw'");
+                }
+                string rawText = text[cursor..closeRaw];
+                if (stripNext) {
+                    rawText = trimStart(rawText);
+                }
+                if (rawText.length != 0) {
+                    tokens.add(new Token(tokenData(), rawText, line));
+                }
+                line += countNewlines(text[cursor..closeRaw]);
+                cursor = closeRaw + rawEndTag.length;
+            } else {
+                tokens.add(new Token(beginKind, "", line));
+                if (beginKind == tokenBlockBegin() || beginKind == tokenVariableBegin()) {
+                    this.tokenizeExpression(innerBody, line, tokens);
+                }
+                tokens.add(new Token(endKind, "", line));
+            }
+
+            if (beginKind == tokenBlockBegin() || beginKind == tokenCommentBegin()) {
+                if (this.trimBlocks && cursor < text.length && text[cursor] == '\n') {
+                    cursor += 1;
+                    line += 1;
+                }
+            }
+            position = cursor;
+        }
+        tokens.add(new Token(tokenEnd(), "", line));
+        return tokens;
+    }
+
+    private int findClosing(string text, int start, string closing) {
+        int depth = 0;
+        char quote = '\0';
+        int index = start;
+        while (index < text.length) {
+            char current = text[index];
+            if (quote != '\0') {
+                if (current == '\\') {
+                    index += 2;
+                    continue;
+                }
+                if (current == quote) {
+                    quote = '\0';
+                }
+                index += 1;
+                continue;
+            }
+            if (depth == 0 && index + closing.length <= text.length && text[index..index + closing.length] == closing) {
+                return index;
+            }
+            if (current == '\'' || current == '"') {
+                quote = current;
+                index += 1;
+                continue;
+            }
+            if (current == '(' || current == '[' || current == '{') {
+                depth += 1;
+                index += 1;
+                continue;
+            }
+            if (current == ')' || current == ']' || current == '}') {
+                depth -= 1;
+                index += 1;
+                continue;
+            }
+            index += 1;
+        }
+        return -1;
+    }
+
+    private void tokenizeExpression(string expression, int line, Token[] tokens) {
+        int index = 0;
+        while (index < expression.length) {
+            char current = expression[index];
+            if (isSpace(current)) {
+                index += 1;
+                continue;
+            }
+            if (current == '\'' || current == '"') {
+                char quote = current;
+                int start = index;
+                index += 1;
+                string value = "";
+                while (index < expression.length && expression[index] != quote) {
+                    if (expression[index] == '\\' && index + 1 < expression.length) {
+                        char escaped = expression[index + 1];
+                        if (escaped == 'n') {
+                            value += "\n";
+                        } else if (escaped == 't') {
+                            value += "\t";
+                        } else if (escaped == 'r') {
+                            value += "\r";
+                        } else {
+                            value += escaped.toString();
+                        }
+                        index += 2;
+                    } else {
+                        value += expression[index].toString();
+                        index += 1;
+                    }
+                }
+                if (index < expression.length) {
+                    index += 1;
+                }
+                tokens.add(new Token(tokenString(), value, line));
+                continue;
+            }
+            if (isDigit(current) || (current == '.' && index + 1 < expression.length && isDigit(expression[index + 1]))) {
+                int start = index;
+                bool floating = false;
+                while (index < expression.length) {
+                    char digit = expression[index];
+                    if (isDigit(digit) || digit == '_') {
+                        index += 1;
+                        continue;
+                    }
+                    if (digit == '.') {
+                        floating = true;
+                        index += 1;
+                        continue;
+                    }
+                    if (digit == 'e' || digit == 'E') {
+                        floating = true;
+                        index += 1;
+                        if (index < expression.length && (expression[index] == '+' || expression[index] == '-')) {
+                            index += 1;
+                        }
+                        continue;
+                    }
+                    break;
+                }
+                string literal = expression[start..index].replace("_", "");
+                if (floating) {
+                    tokens.add(new Token(tokenFloat(), literal, line));
+                } else {
+                    tokens.add(new Token(tokenInteger(), literal, line));
+                }
+                continue;
+            }
+            if (isNameStart(current)) {
+                int start = index;
+                index += 1;
+                while (index < expression.length && isNamePart(expression[index])) {
+                    index += 1;
+                }
+                tokens.add(new Token(tokenName(), expression[start..index], line));
+                continue;
+            }
+            string pair = "";
+            if (index + 1 < expression.length) {
+                pair = expression[index..index + 2];
+            }
+            if (pair == "==" || pair == "!=" || pair == ">=" || pair == "<=" || pair == "//" || pair == "**") {
+                tokens.add(new Token(tokenOperator(), pair, line));
+                index += 2;
+                continue;
+            }
+            string single = current.toString();
+            if ("+-*/%~[](){}.,:|=<>!".contains(single)) {
+                tokens.add(new Token(tokenOperator(), single, line));
+                index += 1;
+                continue;
+            }
+            throw new Exception("line " + line.toString() + ": unexpected character '" + single + "' in expression");
+        }
+    }
+
+    private bool isSpace(char value) {
+        return value == ' ' || value == '\t' || value == '\n' || value == '\r';
+    }
+
+    private bool isDigit(char value) {
+        return value >= '0' && value <= '9';
+    }
+
+    private bool isNameStart(char value) {
+        return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') || value == '_';
+    }
+
+    private bool isNamePart(char value) {
+        return isNameStart(value) || isDigit(value);
+    }
+
+    private bool isBlankFromLineStart(string text) {
+        int index = text.length - 1;
+        while (index >= 0 && text[index] != '\n') {
+            if (!isSpace(text[index])) {
+                return false;
+            }
+            index -= 1;
+        }
+        return true;
+    }
+
+    private string trimStart(string text) {
+        int index = 0;
+        while (index < text.length && isSpace(text[index])) {
+            index += 1;
+        }
+        return text[index..text.length];
+    }
+
+    private string trimEnd(string text) {
+        int index = text.length;
+        while (index > 0 && isSpace(text[index - 1])) {
+            index -= 1;
+        }
+        return text[0..index];
+    }
+
+    private int countNewlines(string text) {
+        int count = 0;
+        for (int index = 0; index < text.length; index++) {
+            if (text[index] == '\n') {
+                count += 1;
+            }
+        }
+        return count;
+    }
+}
+
+public Token[] tokenize(string source) {
+    Lexer scanner = new Lexer();
+    return scanner.scan(source);
+}

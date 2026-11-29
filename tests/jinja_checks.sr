@@ -1,0 +1,107 @@
+mod export jinja_checks;
+
+// Checks for the template rendering bundle. The program prints what each
+// template produces; it exits zero regardless of the printed values, so a
+// passing run means the bundle compiles, links, and runs and the printed
+// values still have to be read.
+
+import * from engine;
+import * from values;
+import {Exception} from exception;
+
+private void show(string label, string value) {
+    printline(label + ": " + value);
+}
+
+private void attempt(Environment environment, string label, string source, dict<string, Value> data) {
+    try {
+        show(label, environment.renderString(source, data));
+    } catch (Exception error) {
+        show(label, "ERROR " + error.message);
+    }
+}
+
+private dict<string, Value> sampleData() {
+    dict<string, Value> data = {};
+    data["name"] = stringValue("Ada");
+    data["count"] = integerValue(3);
+    data["ratio"] = floatValue(1.5);
+    data["active"] = booleanValue(true);
+    data["items"] = sequenceValue([stringValue("b"), stringValue("a"), stringValue("c")]);
+    data["user"] = mappingValue({"name": stringValue("Ada"), "age": integerValue(36)});
+    data["missing"] = undefinedValue();
+    return data;
+}
+
+public void main() {
+    Environment environment = new Environment();
+    dict<string, Value> data = sampleData();
+
+    // Printing, literals, and expression operators.
+    attempt(environment, "interpolation", "{{ name }} / {{ missing }} / {{ user.name }}", data);
+    attempt(environment, "literals", "{{ [1, 2, 3] }} {{ {'a': 1, 'b': 2} }}", data);
+    attempt(environment, "arithmetic", "{{ count + 2 }} {{ count * 4 }} {{ ratio / 2 }} {{ count // 2 }} {{ count % 2 }} {{ 2 ** 3 }}", data);
+    attempt(environment, "concat", "{{ name ~ '!' ~ count }}", data);
+    attempt(environment, "compare", "{{ count > 2 }} {{ name == 'Ada' }} {{ 'a' in items }} {{ 'z' not in items }}", data);
+    attempt(environment, "conditional", "{{ 'yes' if active else 'no' }}", data);
+    attempt(environment, "logic", "{{ active and count }} {{ missing or name }} {{ not active }}", data);
+    attempt(environment, "subscript", "{{ items[1] }} {{ user['age'] }} {{ name[0] }}", data);
+
+    // Statements and scopes.
+    attempt(environment, "if", "{% if count > 5 %}big{% elif count > 2 %}medium{% else %}small{% endif %}", data);
+    attempt(environment, "for", "{% for item in items %}[{{ loop.index }}:{{ item }}:{{ loop.first }}/{{ loop.last }}:{{ loop.length }}:{{ loop.revindex }}]{% else %}empty{% endfor %}", data);
+    attempt(environment, "forempty", "{% for item in missing %}x{% else %}empty{% endfor %}", data);
+    attempt(environment, "break", "{% for item in items %}{{ item }}{% if loop.index == 2 %}{% break %}{% endif %}{% endfor %}", data);
+    attempt(environment, "nested", "{% for outer in items %}{% for inner in items %}{{ outer }}{{ inner }} {% endfor %}|{% endfor %}", data);
+    attempt(environment, "set", "{% set x = count + 1 %}{{ x }}{% set y %}block {{ name }}{% endset %}{{ y }}", data);
+    attempt(environment, "with", "{% with z = 7 %}{{ z }}{% endwith %}|{{ z }}", data);
+
+    // Filters and tests.
+    attempt(environment, "filters", "{{ name | upper }} {{ name | lower }} {{ name | capitalize }} {{ items | join(', ') }} {{ 'abc' | length }} {{ '7' | int + 1 }} {{ ratio | round(0) }}", data);
+    attempt(environment, "chains", "{{ name | upper | replace('A', 'a') | length }}", data);
+    attempt(environment, "default", "{{ missing | default('fallback') }} {{ name | default('fallback') }} {{ missing | default('f', true) }}", data);
+    attempt(environment, "replace", "{{ 'a-b-c' | replace('-', '+', 1) }}", data);
+    attempt(environment, "sort", "{{ items | sort | join('') }} {{ items | reverse | first }}", data);
+    attempt(environment, "json", "{{ user | tojson }}", data);
+    attempt(environment, "tests", "{{ name is defined }} {{ missing is undefined }} {{ count is odd }} {{ count is divisibleby(3) }} {{ 'b' in items }} {{ name is string }}", data);
+
+    // Macros, filter blocks, comments, and raw text.
+    attempt(environment, "macro", "{% macro greet(who, greeting='Hi') %}{{ greeting }}, {{ who }}!{% endmacro %}{{ greet(name) }} {{ greet('Bob', 'Hey') }}", data);
+    attempt(environment, "filterblock", "{% filter upper %}hello {{ name }}{% endfilter %}", data);
+    attempt(environment, "comment", "a{# hidden #}b", data);
+    attempt(environment, "raw", "{% raw %}{{ name }}{% endraw %}", data);
+    attempt(environment, "whitespace", "a {{- name -}} b", data);
+
+    // Inclusion and inheritance through the environment's source map.
+    environment.addTemplate("part.txt", "Part: {{ name }}");
+    attempt(environment, "include", "before {% include 'part.txt' %} after", data);
+    environment.addTemplate("base.html", "[{% block title %}base{% endblock %}|{% block body %}body{% endblock %}]");
+    attempt(environment, "inherit", "{% extends 'base.html' %}{% block title %}child{% endblock %}{% block body %}{{ super() }} plus{% endblock %}", data);
+
+    // Escaping, custom delimiters, and error reporting.
+    try {
+        Environment escaped = new Environment();
+        escaped.autoEscape = true;
+        show("autoescape", escaped.renderString("{{ '<b>' }} {{ '<b>' | safe }}", data));
+    } catch (Exception error) {
+        show("autoescape", "ERROR " + error.message);
+    }
+    try {
+        Environment custom = new Environment();
+        custom.variableStart = "<{";
+        custom.variableEnd = "}>";
+        custom.blockStart = "<%";
+        custom.blockEnd = "%>";
+        show("delimiters", custom.renderString("value <{ name }> <% if active %>ok<% endif %>", data));
+    } catch (Exception error) {
+        show("delimiters", "ERROR " + error.message);
+    }
+    try {
+        Environment strict = new Environment();
+        strict.strictUndefined = true;
+        show("strict", strict.renderString("{{ missing }}", data));
+    } catch (Exception error) {
+        show("strict", "ERROR " + error.message);
+    }
+    attempt(environment, "syntaxerror", "{% if name %}unclosed", data);
+}

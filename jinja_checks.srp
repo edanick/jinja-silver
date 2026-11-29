@@ -1,0 +1,15 @@
+{
+    name: "jinja_checks",
+    version: "0.1.0",
+    description: "Checks for the jinja bundle",
+    author: "Silver",
+    copyright: "Copyright 2026",
+    entry: "tests/jinja_checks.sr",
+    sources: [
+        "tests/jinja_checks.sr"
+    ],
+    imports: [
+        "jinja.qs"
+    ],
+    output: "tests/output/jinja_checks.exe"
+}

@@ -1,0 +1,147 @@
+mod export nodes;
+
+// Parse-tree nodes. A node is a tagged record with three child lists: `args`
+// holds expression operands, `body` holds the statements of a block, and
+// `otherwise` holds the alternative branch. Literal payloads live in the
+// scalar fields. Keeping one node type avoids a class hierarchy the language
+// cannot dispatch through.
+
+public int nodeTemplate() << 0;
+public int nodeText() << 1;
+public int nodeOutput() << 2;
+public int nodeIf() << 3;
+public int nodeFor() << 4;
+public int nodeSet() << 5;
+public int nodeInclude() << 6;
+public int nodeExtends() << 7;
+public int nodeBlock() << 8;
+public int nodeMacro() << 9;
+public int nodeFilterBlock() << 10;
+public int nodeWith() << 11;
+public int nodeBreak() << 12;
+public int nodeContinue() << 13;
+public int nodeConstant() << 14;
+public int nodeName() << 15;
+public int nodeList() << 16;
+public int nodeMapping() << 17;
+public int nodeUnary() << 18;
+public int nodeBinary() << 19;
+public int nodeCompare() << 20;
+public int nodeAnd() << 21;
+public int nodeOr() << 22;
+public int nodeNot() << 23;
+public int nodeConcat() << 24;
+public int nodeGetattr() << 25;
+public int nodeGetitem() << 26;
+public int nodeCall() << 27;
+public int nodeKeyword() << 28;
+public int nodeFilter() << 29;
+public int nodeTest() << 30;
+public int nodeConditional() << 31;
+public int nodeElse() << 32;
+
+// Literal kind tags. The numbers match the value-model kind constants so the
+// renderer can build a value without a conversion table.
+public int literalNone() << 1;
+public int literalBool() << 2;
+public int literalInteger() << 3;
+public int literalFloat() << 4;
+public int literalString() << 5;
+
+public class Node {
+    public prop int kind;
+    public prop int literalKind;
+    public prop string text;
+    public prop int integer;
+    public prop float64 number;
+    public prop bool boolean;
+    public prop Node[] args;
+    public prop Node[] body;
+    public prop Node[] otherwise;
+    public prop string[] names;
+
+    construct(int kind) {
+        this.kind = kind;
+        this.literalKind = literalNone();
+        this.text = "";
+        this.integer = 0;
+        this.number = 0.0;
+        this.boolean = false;
+        this.args = [];
+        this.body = [];
+        this.otherwise = [];
+        this.names = [];
+    }
+}
+
+public Node newNode(int kind) {
+    return new Node(kind);
+}
+
+public Node textNode(string text) {
+    Node node = newNode(nodeText());
+    node.text = text;
+    return node;
+}
+
+public Node noneNode() {
+    return newNode(nodeConstant());
+}
+
+public Node boolNode(bool flag) {
+    Node node = newNode(nodeConstant());
+    node.literalKind = literalBool();
+    node.boolean = flag;
+    return node;
+}
+
+public Node integerNode(int number) {
+    Node node = newNode(nodeConstant());
+    node.literalKind = literalInteger();
+    node.integer = number;
+    node.number = float64(number);
+    return node;
+}
+
+public Node floatNode(float64 number) {
+    Node node = newNode(nodeConstant());
+    node.literalKind = literalFloat();
+    node.number = number;
+    node.integer = int(number);
+    return node;
+}
+
+public Node stringNode(string text) {
+    Node node = newNode(nodeConstant());
+    node.literalKind = literalString();
+    node.text = text;
+    return node;
+}
+
+public Node nameNode(string name) {
+    Node node = newNode(nodeName());
+    node.text = name;
+    return node;
+}
+
+public Node unaryNode(string operator, Node operand) {
+    Node node = newNode(nodeUnary());
+    node.text = operator;
+    node.args.add(operand);
+    return node;
+}
+
+public Node binaryNode(int kind, string operator, Node left, Node right) {
+    Node node = newNode(kind);
+    node.text = operator;
+    node.args.add(left);
+    node.args.add(right);
+    return node;
+}
+
+public Node unaryKindNode(int kind, string operator, Node operand) {
+    Node node = newNode(kind);
+    node.text = operator;
+    node.args.add(operand);
+    return node;
+}

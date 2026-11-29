@@ -1,0 +1,601 @@
+mod export parser;
+
+import {Exception} from exception;
+import * from nodes;
+import * from lexer;
+
+// Recursive-descent parser. Expression precedence follows the language's
+// chain, from the weakest conditional expression to the strongest primary.
+// Every construct is represented by a generic node, so no class hierarchy is
+// needed for the tree.
+
+public class Parser {
+    private prop TokenStream stream;
+
+    construct(Token[] tokens) {
+        this.stream = new TokenStream(tokens);
+    }
+
+    public Node parseTemplate() {
+        Node root = newNode(nodeTemplate());
+        while (!this.stream.isEnd()) {
+            Token token = this.stream.current();
+            if (token.kind == tokenCommentBegin() || token.kind == tokenCommentEnd()) {
+                this.stream.advance();
+                continue;
+            }
+            if (token.kind == tokenData()) {
+                if (token.text.length != 0) {
+                    root.body.add(textNode(token.text));
+                }
+                this.stream.advance();
+                continue;
+            }
+            if (token.kind == tokenVariableBegin()) {
+                this.stream.advance();
+                Node expression = this.parseExpression();
+                this.stream.expectKind(tokenVariableEnd(), "end of printed expression");
+                Node output = newNode(nodeOutput());
+                output.args.add(expression);
+                root.body.add(output);
+                continue;
+            }
+            if (token.kind == tokenBlockBegin()) {
+                this.stream.advance();
+                Node statement = this.parseStatement();
+                root.body.add(statement);
+                continue;
+            }
+            throw this.fail("unexpected token '" + token.text + "'");
+        }
+        return root;
+    }
+
+    private Exception fail(string message) {
+        return new Exception("line " + this.stream.current().line.toString() + ": " + message);
+    }
+
+    private bool atBlockName(string name) {
+        return this.stream.current().kind == tokenBlockBegin() && this.stream.look(1).isName(name);
+    }
+
+    private string takeBlockName() {
+        this.stream.expectKind(tokenBlockBegin(), "start of statement");
+        return this.stream.expectKind(tokenName(), "a statement name").text;
+    }
+
+    private void consumeEnd(string name) {
+        string actual = this.takeBlockName();
+        if (actual != name) {
+            throw this.fail("expected '" + name + "' but found '" + actual + "'");
+        }
+        this.stream.expectKind(tokenBlockEnd(), "end of statement");
+    }
+
+    private Node parseStatement() {
+        Token token = this.stream.expectKind(tokenName(), "a statement name");
+        switch (token.text) {
+            case "if" { return this.parseIf(); }
+            case "for" { return this.parseFor(); }
+            case "set" { return this.parseSet(); }
+            case "include" { return this.parseInclude(); }
+            case "extends" { return this.parseExtends(); }
+            case "block" { return this.parseBlock(); }
+            case "macro" { return this.parseMacro(); }
+            case "filter" { return this.parseFilterBlock(); }
+            case "with" { return this.parseWith(); }
+            case "print" { return this.parsePrint(); }
+            case "break" {
+                this.stream.expectKind(tokenBlockEnd(), "end of statement");
+                return newNode(nodeBreak());
+            }
+            case "continue" {
+                this.stream.expectKind(tokenBlockEnd(), "end of statement");
+                return newNode(nodeContinue());
+            }
+            default { throw this.fail("unknown statement '" + token.text + "'"); }
+        }
+    }
+
+    private Node[] parseStatements(string[] endNames) {
+        Node[] result = [];
+        while (!this.stream.isEnd()) {
+            Token token = this.stream.current();
+            if (this.atEndName(endNames)) {
+                break;
+            }
+            if (token.kind == tokenCommentBegin() || token.kind == tokenCommentEnd()) {
+                this.stream.advance();
+                continue;
+            }
+            if (token.kind == tokenData()) {
+                if (token.text.length != 0) {
+                    result.add(textNode(token.text));
+                }
+                this.stream.advance();
+                continue;
+            }
+            if (token.kind == tokenVariableBegin()) {
+                this.stream.advance();
+                Node expression = this.parseExpression();
+                this.stream.expectKind(tokenVariableEnd(), "end of printed expression");
+                Node output = newNode(nodeOutput());
+                output.args.add(expression);
+                result.add(output);
+                continue;
+            }
+            if (token.kind == tokenBlockBegin()) {
+                this.stream.advance();
+                result.add(this.parseStatement());
+                continue;
+            }
+            throw this.fail("unexpected token '" + token.text + "'");
+        }
+        return result;
+    }
+
+    private bool atEndName(string[] endNames) {
+        if (this.stream.current().kind == tokenBlockBegin()) {
+            Token next = this.stream.look(1);
+            return next.kind == tokenName() && endNames.contains(next.text);
+        }
+        return false;
+    }
+
+    private Node parseIf() {
+        Node node = newNode(nodeIf());
+        node.args.add(this.parseExpression());
+        this.stream.expectKind(tokenBlockEnd(), "end of statement");
+        node.body = this.parseStatements(["elif", "else", "endif"]);
+        while (this.atBlockName("elif")) {
+            this.takeBlockName();
+            Node branch = newNode(nodeIf());
+            branch.args.add(this.parseExpression());
+            this.stream.expectKind(tokenBlockEnd(), "end of statement");
+            branch.body = this.parseStatements(["elif", "else", "endif"]);
+            node.otherwise.add(branch);
+        }
+        if (this.atBlockName("else")) {
+            this.takeBlockName();
+            this.stream.expectKind(tokenBlockEnd(), "end of statement");
+            Node otherwise = newNode(nodeElse());
+            otherwise.body = this.parseStatements(["endif"]);
+            node.otherwise.add(otherwise);
+        }
+        this.consumeEnd("endif");
+        return node;
+    }
+
+    private Node parseFor() {
+        Node node = newNode(nodeFor());
+        node.names.add(this.stream.expectKind(tokenName(), "a loop variable").text);
+        this.stream.expectName("in");
+        node.args.add(this.parseExpression());
+        this.stream.expectKind(tokenBlockEnd(), "end of statement");
+        node.body = this.parseStatements(["else", "endfor"]);
+        if (this.atBlockName("else")) {
+            this.takeBlockName();
+            this.stream.expectKind(tokenBlockEnd(), "end of statement");
+            node.otherwise = this.parseStatements(["endfor"]);
+        }
+        this.consumeEnd("endfor");
+        return node;
+    }
+
+    private Node parseSet() {
+        Node node = newNode(nodeSet());
+        node.names.add(this.stream.expectKind(tokenName(), "a variable name").text);
+        if (this.stream.skipOperator("=")) {
+            node.args.add(this.parseExpression());
+            this.stream.expectKind(tokenBlockEnd(), "end of statement");
+            return node;
+        }
+        this.stream.expectKind(tokenBlockEnd(), "end of statement");
+        node.body = this.parseStatements(["endset"]);
+        this.consumeEnd("endset");
+        return node;
+    }
+
+    private Node parseInclude() {
+        Node node = newNode(nodeInclude());
+        node.args.add(this.parseExpression());
+        while (this.stream.current().kind == tokenName()) {
+            string option = this.stream.current().text;
+            if (option != "with" && option != "without" && option != "context" && option != "ignore" && option != "missing") {
+                break;
+            }
+            this.stream.advance();
+        }
+        this.stream.expectKind(tokenBlockEnd(), "end of statement");
+        return node;
+    }
+
+    private Node parseExtends() {
+        Node node = newNode(nodeExtends());
+        node.args.add(this.parseExpression());
+        this.stream.expectKind(tokenBlockEnd(), "end of statement");
+        return node;
+    }
+
+    private Node parseBlock() {
+        Node node = newNode(nodeBlock());
+        node.names.add(this.stream.expectKind(tokenName(), "a block name").text);
+        while (this.stream.current().kind == tokenName()) {
+            string option = this.stream.current().text;
+            if (option != "scoped" && option != "required") {
+                break;
+            }
+            this.stream.advance();
+        }
+        this.stream.expectKind(tokenBlockEnd(), "end of statement");
+        node.body = this.parseStatements(["endblock"]);
+        this.takeBlockName();
+        if (this.stream.current().kind == tokenName()) {
+            this.stream.advance();
+        }
+        this.stream.expectKind(tokenBlockEnd(), "end of statement");
+        return node;
+    }
+
+    private Node parseMacro() {
+        Node node = newNode(nodeMacro());
+        node.names.add(this.stream.expectKind(tokenName(), "a macro name").text);
+        this.stream.expectOperator("(");
+        while (!this.stream.atOperator(")")) {
+            string parameter = this.stream.expectKind(tokenName(), "a parameter name").text;
+            node.names.add(parameter);
+            if (this.stream.skipOperator("=")) {
+                node.args.add(this.parseExpression());
+            } else {
+                node.args.add(noneNode());
+            }
+            if (!this.stream.skipOperator(",")) {
+                break;
+            }
+        }
+        this.stream.expectOperator(")");
+        this.stream.expectKind(tokenBlockEnd(), "end of statement");
+        node.body = this.parseStatements(["endmacro"]);
+        this.consumeEnd("endmacro");
+        return node;
+    }
+
+    private Node parseFilterBlock() {
+        Node filter = this.parseFilterName();
+        this.stream.expectKind(tokenBlockEnd(), "end of statement");
+        Node node = newNode(nodeFilterBlock());
+        node.args.add(filter);
+        node.body = this.parseStatements(["endfilter"]);
+        this.consumeEnd("endfilter");
+        return node;
+    }
+
+    private Node parseWith() {
+        Node node = newNode(nodeWith());
+        while (true) {
+            node.names.add(this.stream.expectKind(tokenName(), "a variable name").text);
+            this.stream.expectOperator("=");
+            node.args.add(this.parseExpression());
+            if (!this.stream.skipOperator(",")) {
+                break;
+            }
+        }
+        this.stream.expectKind(tokenBlockEnd(), "end of statement");
+        node.body = this.parseStatements(["endwith"]);
+        this.consumeEnd("endwith");
+        return node;
+    }
+
+    private Node parsePrint() {
+        Node node = newNode(nodeTemplate());
+        while (true) {
+            Node expression = this.parseExpression();
+            Node output = newNode(nodeOutput());
+            output.args.add(expression);
+            node.body.add(output);
+            if (!this.stream.skipOperator(",")) {
+                break;
+            }
+        }
+        this.stream.expectKind(tokenBlockEnd(), "end of statement");
+        return node;
+    }
+
+    private Node parseFilterName() {
+        string name = this.stream.expectKind(tokenName(), "a filter name").text;
+        while (this.stream.skipOperator(".")) {
+            name += "." + this.stream.expectKind(tokenName(), "a filter name").text;
+        }
+        Node filter = newNode(nodeFilter());
+        filter.text = name;
+        filter.args.add(noneNode());
+        this.parseCallArguments(filter.args);
+        return filter;
+    }
+
+    private void parseCallArguments(Node[] arguments) {
+        if (!this.stream.skipOperator("(")) {
+            return;
+        }
+        while (!this.stream.atOperator(")")) {
+            if (this.stream.current().kind == tokenName() && this.stream.look(1).isOperator("=")) {
+                string name = this.stream.advance().text;
+                this.stream.advance();
+                Node keyword = newNode(nodeKeyword());
+                keyword.text = name;
+                keyword.args.add(this.parseExpression());
+                arguments.add(keyword);
+            } else {
+                arguments.add(this.parseExpression());
+            }
+            if (!this.stream.skipOperator(",")) {
+                break;
+            }
+        }
+        this.stream.expectOperator(")");
+    }
+
+    public Node parseExpression() {
+        Node value = this.parseOr();
+        if (this.stream.atName("if")) {
+            this.stream.advance();
+            Node condition = this.parseOr();
+            Node otherwise = noneNode();
+            if (this.stream.skipName("else")) {
+                otherwise = this.parseExpression();
+            }
+            Node node = newNode(nodeConditional());
+            node.args.add(value);
+            node.args.add(condition);
+            node.args.add(otherwise);
+            return node;
+        }
+        return value;
+    }
+
+    private Node parseOr() {
+        Node left = this.parseAnd();
+        while (this.stream.skipName("or")) {
+            left = binaryNode(nodeOr(), "or", left, this.parseAnd());
+        }
+        return left;
+    }
+
+    private Node parseAnd() {
+        Node left = this.parseNot();
+        while (this.stream.skipName("and")) {
+            left = binaryNode(nodeAnd(), "and", left, this.parseNot());
+        }
+        return left;
+    }
+
+    private Node parseNot() {
+        if (this.stream.skipName("not")) {
+            return unaryKindNode(nodeNot(), "not", this.parseNot());
+        }
+        return this.parseCompare();
+    }
+
+    private Node parseCompare() {
+        Node left = this.parseMath1();
+        while (true) {
+            Token token = this.stream.current();
+            if (token.kind == tokenOperator()) {
+                string operator = token.text;
+                if (operator == "==" || operator == "!=" || operator == ">" || operator == ">=" || operator == "<" || operator == "<=") {
+                    this.stream.advance();
+                    left = binaryNode(nodeCompare(), operator, left, this.parseMath1());
+                    continue;
+                }
+            }
+            if (this.stream.atName("in")) {
+                this.stream.advance();
+                left = binaryNode(nodeCompare(), "in", left, this.parseMath1());
+                continue;
+            }
+            if (this.stream.atName("not") && this.stream.look(1).isName("in")) {
+                this.stream.advance();
+                this.stream.advance();
+                left = binaryNode(nodeCompare(), "not in", left, this.parseMath1());
+                continue;
+            }
+            if (this.stream.atName("is")) {
+                this.stream.advance();
+                bool negated = this.stream.skipName("not");
+                string name = this.stream.expectKind(tokenName(), "a test name").text;
+                while (this.stream.skipOperator(".")) {
+                    name += "." + this.stream.expectKind(tokenName(), "a test name").text;
+                }
+                Node test = newNode(nodeTest());
+                test.text = name;
+                test.args.add(left);
+                if (this.stream.atOperator("(")) {
+                    this.parseCallArguments(test.args);
+                } else if (this.canStartExpression(this.stream.current())) {
+                    test.args.add(this.parseMath1());
+                }
+                left = test;
+                if (negated) {
+                    left = unaryKindNode(nodeNot(), "not", left);
+                }
+                continue;
+            }
+            break;
+        }
+        return left;
+    }
+
+    private bool canStartExpression(Token token) {
+        if (token.kind == tokenName()) {
+            return token.text != "and" && token.text != "or" && token.text != "if" && token.text != "else" && token.text != "in" && token.text != "is";
+        }
+        return token.kind == tokenString() || token.kind == tokenInteger() || token.kind == tokenFloat() || token.kind == tokenOperator();
+    }
+
+    private Node parseMath1() {
+        Node left = this.parseConcat();
+        while (this.stream.atOperator("+") || this.stream.atOperator("-")) {
+            string operator = this.stream.advance().text;
+            left = binaryNode(nodeBinary(), operator, left, this.parseConcat());
+        }
+        return left;
+    }
+
+    private Node parseConcat() {
+        Node left = this.parseMath2();
+        while (this.stream.skipOperator("~")) {
+            left = binaryNode(nodeConcat(), "~", left, this.parseMath2());
+        }
+        return left;
+    }
+
+    private Node parseMath2() {
+        Node left = this.parsePower();
+        while (this.stream.atOperator("*") || this.stream.atOperator("/") || this.stream.atOperator("//") || this.stream.atOperator("%")) {
+            string operator = this.stream.advance().text;
+            left = binaryNode(nodeBinary(), operator, left, this.parsePower());
+        }
+        return left;
+    }
+
+    private Node parsePower() {
+        Node left = this.parseUnary();
+        while (this.stream.skipOperator("**")) {
+            left = binaryNode(nodeBinary(), "**", left, this.parseUnary());
+        }
+        return left;
+    }
+
+    private Node parseUnary() {
+        if (this.stream.atOperator("-") || this.stream.atOperator("+")) {
+            string operator = this.stream.advance().text;
+            return unaryNode(operator, this.parseUnary());
+        }
+        return this.parsePostfix();
+    }
+
+    private Node parsePostfix() {
+        Node node = this.parsePrimary();
+        while (true) {
+            if (this.stream.skipOperator(".")) {
+                Node attribute = newNode(nodeGetattr());
+                attribute.text = this.stream.expectKind(tokenName(), "an attribute name").text;
+                attribute.args.add(node);
+                node = attribute;
+                continue;
+            }
+            if (this.stream.skipOperator("[")) {
+                Node item = newNode(nodeGetitem());
+                item.args.add(node);
+                item.args.add(this.parseExpression());
+                this.stream.expectOperator("]");
+                node = item;
+                continue;
+            }
+            if (this.stream.atOperator("(")) {
+                Node call = newNode(nodeCall());
+                call.args.add(node);
+                this.parseCallArguments(call.args);
+                node = call;
+                continue;
+            }
+            if (this.stream.skipOperator("|")) {
+                Node filter = this.parseFilterName();
+                filter.args[0] = node;
+                node = filter;
+                continue;
+            }
+            break;
+        }
+        return node;
+    }
+
+    private Node parsePrimary() {
+        Token token = this.stream.current();
+        if (token.kind == tokenInteger()) {
+            this.stream.advance();
+            return integerNode(int(token.text));
+        }
+        if (token.kind == tokenFloat()) {
+            this.stream.advance();
+            return floatNode(float64(token.text));
+        }
+        if (token.kind == tokenString()) {
+            this.stream.advance();
+            string text = token.text;
+            while (this.stream.current().kind == tokenString()) {
+                text += this.stream.advance().text;
+            }
+            return stringNode(text);
+        }
+        if (token.kind == tokenName()) {
+            this.stream.advance();
+            switch (token.text) {
+                case "true" { return boolNode(true); }
+                case "True" { return boolNode(true); }
+                case "false" { return boolNode(false); }
+                case "False" { return boolNode(false); }
+                case "none" { return noneNode(); }
+                case "None" { return noneNode(); }
+                default { return nameNode(token.text); }
+            }
+        }
+        if (token.isOperator("[")) {
+            this.stream.advance();
+            Node list = newNode(nodeList());
+            while (!this.stream.atOperator("]")) {
+                list.args.add(this.parseExpression());
+                if (!this.stream.skipOperator(",")) {
+                    break;
+                }
+            }
+            this.stream.expectOperator("]");
+            return list;
+        }
+        if (token.isOperator("{")) {
+            this.stream.advance();
+            Node mapping = newNode(nodeMapping());
+            while (!this.stream.atOperator("}")) {
+                Node key = this.parseExpression();
+                this.stream.expectOperator(":");
+                Node value = this.parseExpression();
+                mapping.args.add(key);
+                mapping.args.add(value);
+                if (!this.stream.skipOperator(",")) {
+                    break;
+                }
+            }
+            this.stream.expectOperator("}");
+            return mapping;
+        }
+        if (token.isOperator("(")) {
+            this.stream.advance();
+            Node value = this.parseExpression();
+            if (this.stream.skipOperator(",")) {
+                Node tuple = newNode(nodeList());
+                tuple.args.add(value);
+                while (!this.stream.atOperator(")")) {
+                    tuple.args.add(this.parseExpression());
+                    if (!this.stream.skipOperator(",")) {
+                        break;
+                    }
+                }
+                this.stream.expectOperator(")");
+                return tuple;
+            }
+            this.stream.expectOperator(")");
+            return value;
+        }
+        throw this.fail("expected an expression but found '" + token.text + "'");
+    }
+}
+
+public Node parseTokens(Token[] tokens) {
+    Parser parser = new Parser(tokens);
+    return parser.parseTemplate();
+}
+
+public Node parseSource(string source) {
+    Lexer scanner = new Lexer();
+    return parseTokens(scanner.scan(source));
+}

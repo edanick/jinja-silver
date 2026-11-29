@@ -1,0 +1,53 @@
+mod export context;
+
+import * from values;
+
+// A scope chain. Lookups walk outward from the innermost scope; writes stay in
+// the current scope. The root scope receives the caller's data.
+
+public class Context {
+    public prop dict<string, Value> locals;
+    public prop Context parent;
+
+    construct(Context parentScope) {
+        this.locals = {};
+        this.parent = parentScope;
+    }
+
+    public Value resolve(string name) {
+        if (this.locals.contains(name)) {
+            return this.locals[name];
+        }
+        if (this.parent != null) {
+            return this.parent.resolve(name);
+        }
+        return undefinedValue();
+    }
+
+    public void set(string name, Value value) {
+        this.locals[name] = value;
+    }
+
+    public bool has(string name) {
+        if (this.locals.contains(name)) {
+            return true;
+        }
+        if (this.parent != null) {
+            return this.parent.has(name);
+        }
+        return false;
+    }
+
+    public Context child() {
+        return new Context(this);
+    }
+}
+
+public Context newContext(dict<string, Value> data) {
+    Context root = new Context(null);
+    string[] names = data.keys();
+    for (int index = 0; index < names.length; index++) {
+        root.set(names[index], data[names[index]]);
+    }
+    return root;
+}
